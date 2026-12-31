@@ -12,6 +12,11 @@ readme = "README.md"
 [lib]
 crate-type = ["rlib", "staticlib"]
 
+[[bin]]
+name = "tinyasr-cli"
+path = "src/bin/tinyasr_cli.rs"
+required-features = ["std"]
+
 [features]
 default = ["std"]
 std = []
