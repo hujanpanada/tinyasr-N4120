@@ -158,7 +158,7 @@ fn blocked(a: &[f32], b: &(dyn Panels + Sync), bias: Option<&[f32]>, out: &mut [
             match x86() {
                 X86::Avx512 => unsafe { x86::rows_avx512(&a[i0 * k..i1 * k], k, panel, &init, o, n, cols) },
                 X86::Avx2 | X86::Avx => unsafe { x86::rows_avx(&a[i0 * k..i1 * k], k, panel, &init, o, n, cols) },
-                X86::Sse2 => rows(&a[i0 * k..i1 * k], k, panel, &init, o, n, cols),
+                X86::Ssse3 | X86::Sse2 => rows(&a[i0 * k..i1 * k], k, panel, &init, o, n, cols),
             }
             #[cfg(not(target_arch = "x86_64"))]
             rows(&a[i0 * k..i1 * k], k, panel, &init, o, n, cols);
@@ -1312,7 +1312,7 @@ pub fn vector<R>(f: impl FnOnce() -> R) -> R {
             X86::Avx512 => return unsafe { avx512(f) },
             X86::Avx2 => return unsafe { avx2(f) },
             X86::Avx => return unsafe { avx(f) },
-            X86::Sse2 => {}
+            X86::Ssse3 | X86::Sse2 => {}
         }
     }
     f()
@@ -1380,7 +1380,7 @@ pub enum Path {
     Mmla,
     /// wasm SIMD128: widening multiplies (`i16x8.extmul_*_i8x16_s`).
     Wasm,
-    /// x86-64 AVX / AVX2 (`vpmaddubsw`), AVX-VNNI or AVX-512 VNNI (`vpdpbusd`): `IntX86`.
+    /// x86-64 SSSE3 / AVX / AVX2 (`pmaddubsw`/`vpmaddubsw`), AVX-VNNI or AVX-512 VNNI (`vpdpbusd`): `IntX86`.
     X86,
 }
 
@@ -1460,8 +1460,8 @@ pub fn path() -> Path {
     return Path::Neon;
     #[cfg(not(any(target_arch = "aarch64", all(target_arch = "arm", any(target_os = "android", target_os = "linux")), all(target_arch = "wasm32", target_feature = "simd128"))))]
     {
-        // the integer arithmetic of the ARM kernels: x86-64 with AVX by default (its own kernels, the same results),
-        // TINYASR_INT8=scalar (portable); TINYASR_INT8=0 or no AVX: f32
+        // the integer arithmetic of the ARM kernels: x86-64 with SSSE3 by default (its own kernels, the same results),
+        // TINYASR_INT8=scalar (portable); TINYASR_INT8=0 or no SSSE3: f32
         #[cfg(feature = "std")]
         {
             static P: std::sync::OnceLock<Path> = std::sync::OnceLock::new();
@@ -1469,7 +1469,7 @@ pub fn path() -> Path {
                 Ok("0") => Path::F32,
                 Ok("scalar") => Path::Scalar,
                 #[cfg(target_arch = "x86_64")]
-                _ if x86() >= X86::Avx => Path::X86,
+                _ if x86() >= X86::Ssse3 => Path::X86,
                 Ok("1") => Path::Scalar,
                 _ => Path::F32,
             })
@@ -1477,7 +1477,7 @@ pub fn path() -> Path {
         #[cfg(not(feature = "std"))]
         {
             #[cfg(target_arch = "x86_64")]
-            if x86() >= X86::Avx {
+            if x86() >= X86::Ssse3 {
                 return Path::X86;
             }
             Path::F32
@@ -4027,7 +4027,7 @@ impl QuantF {
                         X86::Avx512 => unsafe { avx512(self, a, m, bias, jp0, jp1, &mut o) },
                         X86::Avx2 => unsafe { avx2(self, a, m, bias, jp0, jp1, &mut o) },
                         X86::Avx => unsafe { avx(self, a, m, bias, jp0, jp1, &mut o) },
-                        X86::Sse2 => self.panels_small(a, m, bias, jp0, jp1, &mut o),
+                        X86::Ssse3 | X86::Sse2 => self.panels_small(a, m, bias, jp0, jp1, &mut o),
                     }
                 }
                 #[cfg(not(target_arch = "x86_64"))]
@@ -4380,13 +4380,15 @@ impl Linear {
 // ---------------------------------------------------------------------------------------------- x86-64
 
 /// SIMD level of an x86-64 CPU, detected at run time: SSE2 (every x86-64; what the plain Rust auto-vectorizes to),
-/// AVX without AVX2 (Sandy Bridge, Ivy Bridge, Bulldozer), AVX2 with FMA (Haswell, Zen 1 on), AVX-512 F/BW/DQ/VL
-/// (Skylake-X, Ice Lake, Zen 4 on). Every level computes the same products and sums in the same order: the same bits.
-/// std builds: TINYASR_X86=sse2|avx|avx2 caps it (for tests).
+/// SSSE3 (Atom/Celeron, Core 2; no AVX), AVX without AVX2 (Sandy Bridge, Ivy Bridge, Bulldozer), AVX2 with FMA
+/// (Haswell, Zen 1 on), AVX-512 F/BW/DQ/VL (Skylake-X, Ice Lake, Zen 4 on). Every level computes the same products
+/// and sums in the same order: the same bits.
+/// std builds: TINYASR_X86=sse2|ssse3|avx|avx2 caps it (for tests).
 #[cfg(target_arch = "x86_64")]
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub enum X86 {
     Sse2,
+    Ssse3,
     Avx,
     Avx2,
     Avx512,
@@ -4399,16 +4401,17 @@ pub fn x86() -> X86 {
     static L: AtomicU8 = AtomicU8::new(0);
     let v = L.load(Ordering::Relaxed);
     if v != 0 {
-        return [X86::Sse2, X86::Avx, X86::Avx2, X86::Avx512][v as usize - 1];
+        return [X86::Sse2, X86::Ssse3, X86::Avx, X86::Avx2, X86::Avx512][v as usize - 1];
     }
     #[cfg(feature = "std")]
     let l = {
         use std::arch::is_x86_feature_detected as has;
         let avx2 = has!("avx2") && has!("fma");
         let avx512 = avx2 && has!("avx512f") && has!("avx512bw") && has!("avx512dq") && has!("avx512vl");
-        let l = if avx512 { X86::Avx512 } else if avx2 { X86::Avx2 } else if has!("avx") { X86::Avx } else { X86::Sse2 };
+        let l = if avx512 { X86::Avx512 } else if avx2 { X86::Avx2 } else if has!("avx") { X86::Avx } else if has!("ssse3") { X86::Ssse3 } else { X86::Sse2 };
         match std::env::var("TINYASR_X86").as_deref() {
             Ok("sse2") => X86::Sse2,
+            Ok("ssse3") => l.min(X86::Ssse3),
             Ok("avx") => l.min(X86::Avx),
             Ok("avx2") => l.min(X86::Avx2),
             _ => l,
@@ -4421,6 +4424,8 @@ pub fn x86() -> X86 {
         X86::Avx2
     } else if cfg!(target_feature = "avx") {
         X86::Avx
+    } else if cfg!(target_feature = "ssse3") {
+        X86::Ssse3
     } else {
         X86::Sse2
     };
@@ -4444,12 +4449,18 @@ impl ActX {
     fn new(a: &[f32], m: usize, k: usize, g: usize) -> ActX {
         let ng = k / g;
         let (mut q, mut s, mut sum) = (vec![0i8; m * k], vec![0f32; m * ng], vec![0i32; m * ng]);
-        if g % 16 == 0 && x86() >= X86::Avx {
+        if g % 16 == 0 && x86() >= X86::Ssse3 {
             assert!(a.len() >= m * k);
             #[allow(unsafe_code)]
             // SAFETY: a holds m rows of k, q m x k, s and sum m x ng (just made); the level was detected on this CPU.
             unsafe {
-                if x86() >= X86::Avx512 { x86::act_avx512(a, m, k, g, &mut q, &mut s, &mut sum) } else { x86::act_avx(a, m, k, g, &mut q, &mut s, &mut sum) }
+                if x86() >= X86::Avx512 {
+                    x86::act_avx512(a, m, k, g, &mut q, &mut s, &mut sum)
+                } else if x86() >= X86::Avx {
+                    x86::act_avx(a, m, k, g, &mut q, &mut s, &mut sum)
+                } else {
+                    x86::act_sse2(a, m, k, g, &mut q, &mut s, &mut sum)
+                }
             }
             return ActX { q, s, sum, k, ng };
         }
@@ -4491,6 +4502,8 @@ impl ActX {
 #[cfg(target_arch = "x86_64")]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum IntX86 {
+    /// SSSE3 without AVX (Atom/Celeron, Core 2): `pmaddubsw` + `pmaddwd` on xmm.
+    Ssse3,
     /// AVX without AVX2 (Sandy Bridge, Ivy Bridge, Bulldozer): `vpmaddubsw` + `vpmaddwd` on xmm.
     Avx,
     /// AVX2: `vpmaddubsw` (unsigned weight x signed activation pairs into int16) + `vpmaddwd`.
@@ -4510,14 +4523,15 @@ pub fn int_x86() -> IntX86 {
             use std::arch::is_x86_feature_detected as has;
             let lvl = x86();
             let forced = std::env::var("TINYASR_INT_X86");
-            if lvl >= X86::Avx512 && has!("avx512vnni") && forced.as_deref().is_err() {
-                IntX86::Avx512Vnni
-            } else if lvl >= X86::Avx2 && has!("avxvnni") && forced.as_deref() != Ok("avx2") {
-                IntX86::AvxVnni
-            } else if lvl >= X86::Avx2 {
-                IntX86::Avx2
-            } else {
-                IntX86::Avx
+            match forced.as_deref() {
+                Ok("ssse3") if lvl >= X86::Ssse3 => IntX86::Ssse3,
+                Ok("avx") if lvl >= X86::Avx => IntX86::Avx,
+                Ok("avx2") if lvl >= X86::Avx2 => IntX86::Avx2,
+                _ if lvl >= X86::Avx512 && has!("avx512vnni") && forced.as_deref().is_err() => IntX86::Avx512Vnni,
+                _ if lvl >= X86::Avx2 && has!("avxvnni") && forced.as_deref() != Ok("avx2") => IntX86::AvxVnni,
+                _ if lvl >= X86::Avx2 => IntX86::Avx2,
+                _ if lvl >= X86::Avx => IntX86::Avx,
+                _ => IntX86::Ssse3,
             }
         })
     }
@@ -4528,8 +4542,10 @@ pub fn int_x86() -> IntX86 {
         IntX86::AvxVnni
     } else if cfg!(all(target_feature = "avx2", target_feature = "fma")) {
         IntX86::Avx2
-    } else {
+    } else if cfg!(target_feature = "avx") {
         IntX86::Avx
+    } else {
+        IntX86::Ssse3
     }
 }
 
@@ -4846,6 +4862,49 @@ mod x86 {
                 }
                 *s.get_unchecked_mut(i) = max / 127.0;
                 *sum.get_unchecked_mut(i) = _mm512_reduce_add_epi32(sm);
+            }
+        }
+    }
+
+    /// `act_avx` on SSE2 (128-bit xmm lanes, no VEX encoding).
+    #[target_feature(enable = "sse2")]
+    pub unsafe fn act_sse2(a: &[f32], m: usize, k: usize, g: usize, q: &mut [i8], s: &mut [f32], sum: &mut [i32]) {
+        let ng = k / g;
+        assert!(g % 16 == 0 && a.len() >= m * k && q.len() >= m * k && s.len() >= m * ng && sum.len() >= m * ng);
+        // SAFETY: as `act_avx512`.
+        unsafe {
+            let (ap, qp) = (a.as_ptr(), q.as_mut_ptr());
+            let (half, sign) = (_mm_set1_ps(0.5), _mm_set1_ps(-0.0));
+            for i in 0..m * ng {
+                let x = ap.add(i * g);
+                let mut mx = [_mm_setzero_ps(); 4];
+                for j in (0..g).step_by(16) {
+                    for h in 0..4 {
+                        mx[h] = _mm_max_ps(_mm_andnot_ps(sign, _mm_loadu_ps(x.add(j + 4 * h))), mx[h]);
+                    }
+                }
+                // every lane is a non-NaN value >= 0: the maximum in any order
+                let m4 = _mm_max_ps(_mm_max_ps(mx[0], mx[1]), _mm_max_ps(mx[2], mx[3]));
+                let m2 = _mm_max_ps(m4, _mm_movehl_ps(m4, m4));
+                let max = _mm_cvtss_f32(_mm_max_ss(m2, _mm_shuffle_ps::<1>(m2, m2)));
+                let inv = if max > 0.0 { 127.0 / max } else { 0.0 };
+                let vi = _mm_set1_ps(inv);
+                let mut s4 = _mm_setzero_si128();
+                for j in (0..g).step_by(16) {
+                    // codes 0..4, 4..8, 8..12, 12..16
+                    let mut t = [_mm_setzero_si128(); 4];
+                    for h in 0..4 {
+                        let r = _mm_mul_ps(_mm_loadu_ps(x.add(j + 4 * h)), vi);
+                        t[h] = _mm_cvttps_epi32(_mm_add_ps(r, _mm_or_ps(half, _mm_and_ps(r, sign))));
+                    }
+                    s4 = _mm_add_epi32(s4, _mm_add_epi32(_mm_add_epi32(t[0], t[1]), _mm_add_epi32(t[2], t[3])));
+                    // int32 -> int16 -> int8; |t| <= 127
+                    let p8 = _mm_packs_epi16(_mm_packs_epi32(t[0], t[1]), _mm_packs_epi32(t[2], t[3]));
+                    _mm_storeu_si128(qp.add(i * g + j) as *mut _, p8);
+                }
+                *s.get_unchecked_mut(i) = max / 127.0;
+                let s2 = _mm_add_epi32(s4, _mm_unpackhi_epi64(s4, s4));
+                *sum.get_unchecked_mut(i) = _mm_cvtsi128_si32(_mm_add_epi32(s2, _mm_shuffle_epi32::<1>(s2)));
             }
         }
     }
@@ -5378,6 +5437,7 @@ mod x86 {
             super::IntX86::AvxVnni => drive!(dvnni, "avxvnni,avx2,fma", int256, true, 4),
             super::IntX86::Avx2 => drive!(d256, "avx2,fma", int256, false, 4),
             super::IntX86::Avx => drive!(d128, "avx", int128, false, 4),
+            super::IntX86::Ssse3 => drive!(dssse3, "ssse3", int128, false, 4),
         }
     }
 
@@ -5531,10 +5591,14 @@ mod tests {
     #[cfg(all(target_arch = "x86_64", feature = "std"))]
     #[test]
     fn x86_int_same_bits() {
-        if x86() < X86::Avx {
+        assert!(X86::Sse2 < X86::Ssse3 && X86::Ssse3 < X86::Avx && X86::Avx < X86::Avx2 && X86::Avx2 < X86::Avx512);
+        if x86() < X86::Ssse3 {
             return;
         }
-        let mut kerns = vec![IntX86::Avx];
+        let mut kerns = vec![IntX86::Ssse3];
+        if x86() >= X86::Avx {
+            kerns.push(IntX86::Avx);
+        }
         if x86() >= X86::Avx2 {
             kerns.push(IntX86::Avx2);
             if std::arch::is_x86_feature_detected!("avxvnni") {
@@ -5545,7 +5609,7 @@ mod tests {
             kerns.push(IntX86::Avx512Vnni);
         }
         let mut seed = 13;
-        for &(m, n, k, g, int4) in &[(1, 8, 64, 64, true), (5, 19, 128, 64, true), (33, 40, 512, 64, true), (3, 13, 512, 512, false), (36, 24, 96, 32, false), (2, 7, 32, 16, true), (17, 70, 1152, 1152, true), (9, 16, 64, 32, false), (1, 32, 512, 512, false), (2, 24, 1024, 64, true), (1, 40, 96, 32, false), (2, 16, 48, 48, true), (3, 9, 160, 80, true), (7, 21, 192, 96, true), (2, 11, 64, 32, false)] {
+        for &(m, n, k, g, int4) in &[(1, 8, 64, 64, true), (5, 19, 128, 64, true), (33, 40, 512, 64, true), (3, 13, 512, 512, false), (36, 24, 96, 32, false), (2, 7, 32, 16, true), (17, 70, 1152, 1152, true), (9, 16, 64, 32, false), (1, 32, 512, 512, false), (2, 24, 1024, 64, true), (1, 40, 96, 32, false), (2, 16, 48, 48, true), (3, 9, 160, 80, true), (7, 21, 192, 96, true), (2, 11, 64, 32, false), (4, 1, 16, 16, true), (5, 1, 16, 16, false), (4, 15, 48, 16, false), (6, 9, 128, 32, true)] {
             let codes: Vec<i8> = (0..n * k).map(|_| (rnd(&mut seed) * if int4 { 8.0 } else { 128.0 }).floor().clamp(if int4 { -8.0 } else { -128.0 }, if int4 { 7.0 } else { 127.0 }) as i8).collect();
             let scales: Vec<f32> = (0..n * k / g).map(|_| 0.01 + rnd(&mut seed).abs() * 0.05).collect();
             let q = Quant::new(n, k, g, int4, |j, p| codes[j * k + p], |j, c| scales[j * (k / g) + c]);
@@ -5607,13 +5671,17 @@ mod tests {
         for &(m, k, g) in &[(1, 64, 16), (3, 384, 64), (5, 512, 512), (2, 96, 32), (4, 1152, 1152)] {
             let a: Vec<f32> = (0..m * k).map(|i| if i % 37 == 5 { 0.0 } else if i % 41 == 7 { -0.0 } else { rnd(&mut seed) * if i % 3 == 0 { 0.01 } else { 4.0 } }).collect();
             let ng = k / g;
-            for lvl in [X86::Avx, X86::Avx512] {
+            for lvl in [X86::Sse2, X86::Avx, X86::Avx512] {
                 if x86() < lvl {
                     continue;
                 }
                 let (mut q, mut s, mut sum) = (vec![0i8; m * k], vec![0f32; m * ng], vec![0i32; m * ng]);
                 unsafe {
-                    if lvl == X86::Avx512 { x86::act_avx512(&a, m, k, g, &mut q, &mut s, &mut sum) } else { x86::act_avx(&a, m, k, g, &mut q, &mut s, &mut sum) }
+                    match lvl {
+                        X86::Avx512 => x86::act_avx512(&a, m, k, g, &mut q, &mut s, &mut sum),
+                        X86::Avx => x86::act_avx(&a, m, k, g, &mut q, &mut s, &mut sum),
+                        _ => x86::act_sse2(&a, m, k, g, &mut q, &mut s, &mut sum),
+                    }
                 }
                 for i in 0..m * ng {
                     let x = &a[i * g..(i + 1) * g];
