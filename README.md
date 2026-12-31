@@ -145,3 +145,16 @@ Models were trained primarily on [YODAS v3](https://huggingface.co/datasets/espn
 
 <a id="uzbek-kotib"></a>
 - The Uzbek model was trained in collaboration with [kotib.ai](https://kotib.ai/), which contributed to dataset collection and benchmarking.
+
+### Fork Note: Celeron N4120 (SSSE3 / non-AVX)
+
+This fork (`hujanpanada/tinyasr-N4120`) keeps upstream zero-dependency portability while adding two focused patches for older x86-64 CPUs without AVX/AVX2 (tested on Intel Celeron N4120, SSE4.2 max):
+
+- **Native SSSE3/SSE2 integer SIMD backend** (`src/kernels.rs`, `b4c0d73`): adds `X86::Ssse3` / `IntX86::Ssse3` and `act_sse2` using pure 128-bit SSE/SSE2/SSSE3 intrinsics (0 VEX/AVX leakage verified via `rustc --emit=asm` and 32/32 release tests).
+- **Zero-dependency WAV CLI & benchmark** (`src/bin/tinyasr_cli.rs`, `c0de97f`):
+  ```powershell
+  cargo build --release --bin tinyasr-cli
+  .\target\release\tinyasr-cli.exe test_data\id-ms.tzf test_data\sample.wav --mode file --threads 4 --repeat 3
+  ```
+- **Measured on N4120** (`id-ms.tzf` + 6.8 s Indonesian 16 kHz PCM16 WAV, `--threads 4 --beam 4`, median of 3): **5.43× realtime** (1.25 s, RTF 0.1842) vs **3.36×** F32 (`TINYASR_INT8=0`) and **0.24×** Scalar (`TINYASR_INT8=scalar`).
+
