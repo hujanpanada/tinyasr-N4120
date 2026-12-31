@@ -1,5 +1,7 @@
 # tinyasr
 
+> **Unofficial personal fork:** `hujanpanada/tinyasr-N4120` is a personal fork of [`dkaraush/tinyasr`](https://github.com/dkaraush/tinyasr) (Dmytro Karaush) / [`TelegramMessenger/TinyASR`](https://huggingface.co/TelegramMessenger/TinyASR) solely adding native SSSE3/SSE2 SIMD for non-AVX x86-64 CPUs (Intel Celeron N4120) and a small WAV CLI. Not affiliated with, endorsed by, or official from Telegram or Dmytro Karaush. See [Fork Note & Apache-2.0 §4(b) Changes](#fork-note-celeron-n4120-ssse3--non-avx) below; all original licenses and attributions remain intact.
+
 **tinyasr** is a lightweight speech recognition library and collection of quantized INT4 Zipformer models bringing competitive, multilingual ASR accuracy at a tiny download size (~30–38 MiB per model) for 75 languages to every device — mobile, desktop, and browser (WebAssembly).
 
 **Live Web Demo**: https://dkaraush.github.io/tinyasr/web/
@@ -148,13 +150,31 @@ Models were trained primarily on [YODAS v3](https://huggingface.co/datasets/espn
 
 ### Fork Note: Celeron N4120 (SSSE3 / non-AVX)
 
-This fork (`hujanpanada/tinyasr-N4120`) keeps upstream zero-dependency portability while adding two focused patches for older x86-64 CPUs without AVX/AVX2 (tested on Intel Celeron N4120, SSE4.2 max):
+> **Disclaimer:** This repository (`hujanpanada/tinyasr-N4120`) is an **unofficial personal fork / modification** created solely to run `tinyasr` natively on older non-AVX x86-64 CPUs (Intel Celeron N4120, SSE4.2 max) and benchmark it via a minimal WAV CLI. It is **not affiliated with, endorsed by, or an official release from Telegram or Dmytro Karaush (`dkaraush`)**.
 
-- **Native SSSE3/SSE2 integer SIMD backend** (`src/kernels.rs`, `b4c0d73`): adds `X86::Ssse3` / `IntX86::Ssse3` and `act_sse2` using pure 128-bit SSE/SSE2/SSSE3 intrinsics (0 VEX/AVX leakage verified via `rustc --emit=asm` and 32/32 release tests).
-- **Zero-dependency WAV CLI & benchmark** (`src/bin/tinyasr_cli.rs`, `c0de97f`):
-  ```powershell
-  cargo build --release --bin tinyasr-cli
-  .\target\release\tinyasr-cli.exe test_data\id-ms.tzf test_data\sample.wav --mode file --threads 4 --repeat 3
-  ```
-- **Measured on N4120** (`id-ms.tzf` + 6.8 s Indonesian 16 kHz PCM16 WAV, `--threads 4 --beam 4`, median of 3): **5.43× realtime** (1.25 s, RTF 0.1842) vs **3.36×** F32 (`TINYASR_INT8=0`) and **0.24×** Scalar (`TINYASR_INT8=scalar`).
+Full credit and ownership of the original project, architecture, and models belong to:
+- **Upstream repository:** [`dkaraush/tinyasr`](https://github.com/dkaraush/tinyasr) (Dmytro Karaush, Apache License 2.0)
+- **Model repository:** [`TelegramMessenger/TinyASR`](https://huggingface.co/TelegramMessenger/TinyASR) (Apache License 2.0)
+- All upstream components (`tinypar`, `Silero VAD` MIT) and dataset/attribution credits listed above remain completely intact and unchanged.
+
+#### Apache-2.0 §4(b) Modification Summary (vs upstream `c2e03f2`)
+
+- **Modified:**
+  - `src/kernels.rs` (`b4c0d73`): added `X86::Ssse3` / `IntX86::Ssse3` dispatch and 128-bit SSE2 `act_sse2` using pure SSE/SSE2/SSSE3 intrinsics (0 VEX/AVX leakage verified via `rustc --emit=asm` and 32/32 release tests).
+  - `Cargo.toml` (`c0de97f`): added optional `[[bin]]` entry for `tinyasr-cli` (`required-features = ["std"]`; `[dependencies]` remains empty).
+  - `.gitignore` (`beba512`): added `test_data/`, `.env*`, `*.db`, `*.sqlite*`, `.DS_Store`, `Thumbs.db`.
+  - `README.md` (`c0ffee6`, this commit): added this fork note, disclaimer, attribution, and modification summary.
+- **Added:**
+  - `src/bin/tinyasr_cli.rs` (`c0de97f`): zero-dependency WAV transcription and benchmark CLI.
+- **Unchanged:**
+  - `LICENSE` (byte-for-byte identical to upstream `c2e03f2:LICENSE`), original model/dataset attributions, and all other upstream source files.
+
+#### Building & Running `tinyasr-cli`
+
+```powershell
+cargo build --release --bin tinyasr-cli
+.\target\release\tinyasr-cli.exe test_data\id-ms.tzf test_data\sample.wav --mode file --threads 4 --repeat 3
+```
+
+**Measured on N4120** (`id-ms.tzf` + 6.8 s Indonesian 16 kHz PCM16 WAV, `--threads 4 --beam 4`, median of 3): **5.43× realtime** (1.25 s, RTF 0.1842) vs **3.36×** F32 (`TINYASR_INT8=0`) and **0.24×** Scalar (`TINYASR_INT8=scalar`).
 
